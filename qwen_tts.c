@@ -384,6 +384,7 @@ extern int qwen_speech_decoder_decode_streaming_st(qwen_tts_ctx_t *ctx, qwen_sd_
 extern int qwen_speech_decoder_decode_streaming_batch(qwen_tts_ctx_t *ctx, qwen_sd_batch_item_t *items, int n_items);
 extern void qwen_sd_stream_init(qwen_sd_stream_state_t *st);
 extern void qwen_sd_stream_free(qwen_sd_stream_state_t *st);
+extern int qwen_sd_stream_copy(const qwen_tts_ctx_t *ctx, qwen_sd_stream_state_t *dst, const qwen_sd_stream_state_t *src);
 extern void qwen_sd_int8_cache_reset(void);
 extern int qwen_tts_sample(float *logits, int vocab_size, float temp, int top_k, float top_p, float rep_penalty, int *prev_tokens, int n_prev);
 extern void qwen_set_seed(uint32_t seed);
@@ -605,28 +606,42 @@ static void dt_append_audio(decoder_thread_t *dt, const float *samples, int n) {
     dt->audio_len += n;
 }
 
+static void dec_ref_clear(qwen_tts_ctx_t *ctx) {
+    free(ctx->dec_ref_codes);
+    ctx->dec_ref_codes = NULL;
+    ctx->dec_ref_frames = 0;
+    qwen_sd_stream_free(&ctx->dec_ref_state);
+}
+
 static int dec_ref_set(qwen_tts_ctx_t *ctx, const int *codes, int n_frames) {
     size_t bytes = (size_t)n_frames * 16 * sizeof(int);
+    if (ctx->dec_ref_codes && ctx->dec_ref_frames == n_frames &&
+        memcmp(ctx->dec_ref_codes, codes, bytes) == 0) return 0;
     int *copy = (int *)malloc(bytes);
     if (!copy) return -1;
     memcpy(copy, codes, bytes);
-    free(ctx->dec_ref_codes);
+    dec_ref_clear(ctx);
     ctx->dec_ref_codes = copy;
     ctx->dec_ref_frames = n_frames;
     return 0;
 }
 
 /* The speech decoder is causal, so a clone that continues the reference also needs the
- * reference frames as decoder history.  Their audio is discarded. */
+ * reference frames as decoder history.  Their audio is discarded.  The state after the last
+ * one is kept: the next request with the same reference starts from a copy. */
 static void dec_ref_prime(qwen_tts_ctx_t *ctx) {
+    if (ctx->dec_ref_state.frames_decoded > 0 &&
+        qwen_sd_stream_copy(ctx, &ctx->sd_stream, &ctx->dec_ref_state) == 0) return;
+    int rc = 0;
     for (int f = 0; f < ctx->dec_ref_frames; f += DT_CHUNK_FRAMES) {
         int n = ctx->dec_ref_frames - f < DT_CHUNK_FRAMES ? ctx->dec_ref_frames - f : DT_CHUNK_FRAMES;
         float *audio = NULL;
         int n_samples = 0;
-        qwen_speech_decoder_decode_streaming(ctx, ctx->dec_ref_codes + (size_t)f * 16, n,
-                                             &audio, &n_samples);
+        rc |= qwen_speech_decoder_decode_streaming(ctx, ctx->dec_ref_codes + (size_t)f * 16, n,
+                                                   &audio, &n_samples);
         free(audio);
     }
+    if (rc == 0) qwen_sd_stream_copy(ctx, &ctx->dec_ref_state, &ctx->sd_stream);
 }
 
 static void qwen_thread_name(const char *prefix);
@@ -937,7 +952,7 @@ void qwen_tts_unload(qwen_tts_ctx_t *ctx) {
     free(ctx->cached_tts_pad_embed); free(ctx->cached_tts_bos_embed); free(ctx->cached_tts_eos_embed);
     emb_cache_free(ctx);
     free(ctx->logits); free(ctx->codec_codes); free(ctx->prev_tokens); free(ctx->audio_buf);
-    free(ctx->prev_input_embeds); free(ctx->cached_ref_codes); free(ctx->dec_ref_codes);
+    free(ctx->prev_input_embeds); free(ctx->cached_ref_codes); dec_ref_clear(ctx);
     free(ctx->stream_trailing_text);
     if (ctx->cached_tokenizer) qwen_tokenizer_free((qwen_tokenizer_t *)ctx->cached_tokenizer);
     free(ctx);
@@ -1012,6 +1027,7 @@ qwen_tts_ctx_t *qwen_tts_clone_for_worker(const qwen_tts_ctx_t *base) {
     w->audio_buf = NULL; w->audio_samples = 0;
     memset(&w->sd_stream, 0, sizeof(w->sd_stream));
     w->dec_ref_codes = NULL; w->dec_ref_frames = 0;
+    memset(&w->dec_ref_state, 0, sizeof(w->dec_ref_state));
 
     w->cp_rough_built = 0;
     for (int i = 0; i < c->cp_num_layers; i++) w->cp_layers[i].down_q2_rough = NULL;
@@ -1042,7 +1058,7 @@ void qwen_tts_free_clone(qwen_tts_ctx_t *ctx) {
     free(ctx->emb_tmp1); free(ctx->emb_tmp2);
     emb_cache_free(ctx);
     free(ctx->logits); free(ctx->codec_codes); free(ctx->prev_tokens); free(ctx->audio_buf);
-    free(ctx->prev_input_embeds); free(ctx->dec_ref_codes);
+    free(ctx->prev_input_embeds); dec_ref_clear(ctx);
     free(ctx->stream_trailing_text);
     for (int i = 0; i < ctx->config.cp_num_layers; i++) free(ctx->cp_layers[i].down_q2_rough);
     free(ctx->instruct);

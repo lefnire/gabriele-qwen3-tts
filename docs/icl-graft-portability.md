@@ -161,7 +161,8 @@ boundary renders the first generated frame already loud → a leading **"tud"** 
 wrong tone that fades over about five seconds. Tail likewise ends mid-energy. Fixes (default-on):
 - **Onset**: decode the reference frames first and discard their audio, as the official code does
   (`make test-clone-decode`). In the decoder thread (qwen_tts.c), so it covers streaming +
-  non-streaming. The batched server still starts cold, and so does an emotion reference
+  non-streaming. The decoder state after the reference is kept, so a server decodes it once per
+  voice (`make test-clone-prime-cache`). The batched server still starts cold, and so does an emotion reference
   (`--emo-ref`: another speaker's audio must not reach the decoder); the latter keeps the old
   workaround of dropping the first generated frames, `QWEN_ICL_TRIM_FRAMES` (default **2** = 160 ms).
 - **Tail**: asymmetric fade in the WAV writer — 5 ms in / **40 ms out** (qwen_tts_audio.c).

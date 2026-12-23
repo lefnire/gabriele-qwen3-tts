@@ -461,6 +461,7 @@ typedef struct qwen_tts_ctx {
     qwen_sd_stream_state_t sd_stream;
     int *dec_ref_codes;       /* reference frames the decoder starts from in transcript cloning */
     int  dec_ref_frames;
+    qwen_sd_stream_state_t dec_ref_state;   /* the decoder right after them */
 
     qwen_speaker_encoder_t speaker_enc;
 

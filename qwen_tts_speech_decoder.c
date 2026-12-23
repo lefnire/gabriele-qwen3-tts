@@ -2860,11 +2860,12 @@ static void cs_final_conv(float *audio, const float *signal, int64_t stride, int
     }
 }
 
+static const int up_out_ch[4] = {768, 384, 192, 96};
+static const int up_rate[4]   = {8, 5, 4, 3};
+static const int dils[3]      = {1, 3, 9};
+
 static int cs_ensure_alloc(qwen_sd_stream_state_t *st) {
     if (st->cs_alloc) return 0;
-    static const int up_out_ch[4] = {768, 384, 192, 96};
-    static const int up_rate[4]   = {8, 5, 4, 3};
-    static const int dils[3]      = {1, 3, 9};
     st->cs_cn_dw_tail[0] = (float *)aligned_calloc(1024 * 6, sizeof(float));
     st->cs_cn_dw_tail[1] = (float *)aligned_calloc(1024 * 6, sizeof(float));
     st->cs_init_tail     = (float *)aligned_calloc(1024 * 6, sizeof(float));
@@ -2882,6 +2883,62 @@ static int cs_ensure_alloc(qwen_sd_stream_state_t *st) {
         }
     }
     st->cs_alloc = 1;
+    return 0;
+}
+
+static int sd_grow(float **p, int64_t n) {
+    float *q = (float *)realloc(*p, (size_t)n * sizeof(float));
+    if (q) *p = q;
+    return q ? 0 : -1;
+}
+
+/* Copy a stream's history (not its scratch), so that one decoded reference can start many
+ * requests.  dst is a stream that has decoded nothing; on failure it still is. */
+int qwen_sd_stream_copy(const qwen_tts_ctx_t *ctx, qwen_sd_stream_state_t *dst,
+                        const qwen_sd_stream_state_t *src) {
+    const int layers = ctx->config.dec_num_layers;
+    const int64_t kv_dim = 16 * (int64_t)ctx->config.dec_head_dim, latent_dim = 1024, vq_pad = 512 * 2;
+    const int64_t kv = (src->kv_len - src->kv_base) * kv_dim;
+    const int64_t lat = (src->latent_frames - src->latent_base) * latent_dim;
+
+    if (dst->kv_alloc < src->kv_alloc) {
+        for (int l = 0; l < layers; l++)
+            if (sd_grow(&dst->k_cache[l], src->kv_alloc * kv_dim) != 0 ||
+                sd_grow(&dst->v_cache[l], src->kv_alloc * kv_dim) != 0) return -1;
+        dst->kv_alloc = src->kv_alloc;
+    }
+    if (dst->latent_alloc < src->latent_alloc) {
+        if (sd_grow(&dst->latent_cache, src->latent_alloc * latent_dim) != 0) return -1;
+        dst->latent_alloc = src->latent_alloc;
+    }
+    if (!dst->vq_pad && !(dst->vq_pad = (float *)aligned_malloc((size_t)vq_pad * sizeof(float)))) return -1;
+    if (src->cs_alloc && cs_ensure_alloc(dst) != 0) return -1;
+
+    for (int l = 0; l < layers; l++) {
+        memcpy(dst->k_cache[l], src->k_cache[l], (size_t)kv * sizeof(float));
+        memcpy(dst->v_cache[l], src->v_cache[l], (size_t)kv * sizeof(float));
+    }
+    memcpy(dst->latent_cache, src->latent_cache, (size_t)lat * sizeof(float));
+    memcpy(dst->vq_pad, src->vq_pad, (size_t)vq_pad * sizeof(float));
+    if (src->cs_alloc) {
+        for (int b = 0; b < 2; b++)
+            memcpy(dst->cs_cn_dw_tail[b], src->cs_cn_dw_tail[b], 1024 * 6 * sizeof(float));
+        memcpy(dst->cs_init_tail, src->cs_init_tail, 1024 * 6 * sizeof(float));
+        memcpy(dst->cs_final_tail, src->cs_final_tail, 96 * 6 * sizeof(float));
+        for (int b = 0; b < 4; b++) {
+            memcpy(dst->cs_up_carry[b], src->cs_up_carry[b],
+                   (size_t)up_out_ch[b] * up_rate[b] * sizeof(float));
+            for (int r = 0; r < 3; r++)
+                memcpy(dst->cs_res_tail[b][r], src->cs_res_tail[b][r],
+                       (size_t)up_out_ch[b] * 6 * dils[r] * sizeof(float));
+        }
+    }
+    dst->kv_len = src->kv_len;               dst->kv_base = src->kv_base;
+    dst->latent_frames = src->latent_frames; dst->latent_base = src->latent_base;
+    dst->vq_pad_valid = src->vq_pad_valid;   dst->cs_warm = src->cs_warm;
+    dst->frames_decoded = src->frames_decoded;
+    dst->samples_produced = src->samples_produced;
+    dst->initialized = src->initialized;
     return 0;
 }
 

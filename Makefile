@@ -658,6 +658,10 @@ MINI_ARMS ?= --int8 --int4 --quant-mixed-int6=q4n14
 test-clone-decode: $(TARGET)
 	@python3 tests/clone_decode_parity.py ./$(TARGET) $(MODEL_BASE_SMALL)
 
+.PHONY: test-clone-prime-cache
+test-clone-prime-cache: $(TARGET)
+	@sh tests/test_clone_prime_cache.sh $(MODEL_BASE_SMALL)
+
 tests/decoder_batch_parity.o: tests/decoder_batch_parity.c $(ARCH_STAMP)
 	$(CC) $(CFLAGS) -I. -c -o $@ $<
 
