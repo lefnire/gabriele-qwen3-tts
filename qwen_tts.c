@@ -388,6 +388,7 @@ extern int qwen_sd_stream_copy(const qwen_tts_ctx_t *ctx, qwen_sd_stream_state_t
 extern void qwen_sd_int8_cache_reset(void);
 extern int qwen_tts_sample(float *logits, int vocab_size, float temp, int top_k, float top_p, float rep_penalty, int *prev_tokens, int n_prev);
 extern void qwen_set_seed(uint32_t seed);
+extern uint32_t qwen_seed_state(uint32_t seed);
 extern uint32_t qwen_get_seed(void);
 
 void embed_one_text_token_compute(qwen_tts_ctx_t *ctx, int tid, float *out) {
@@ -1125,7 +1126,7 @@ int qwen_tts_generate(qwen_tts_ctx_t *ctx, const char *text, float **out_samples
     qwen_stream_trailing_clear(ctx);
     ctx->stream_layout_active = qwen_stream_layout_enabled();
     ctx->stream_layout_prefill_len = 0;
-    qwen_set_seed(ctx->seed);
+    qwen_set_seed(qwen_seed_state(ctx->seed));
 
     int32_t *instruct_tokens = NULL;
     int instruct_token_len = 0;
@@ -2146,7 +2147,7 @@ int qwen_tts_generate_batch(qwen_tts_ctx_t *ctx, char **chunks, int nc,
         out_n += _c;                                                           \
     } while (0)
 
-    qwen_set_seed(ctx->seed);
+    qwen_set_seed(qwen_seed_state(ctx->seed));
 
     for (int g0 = 0; g0 < nc; g0 += GMAX) {
         int B = nc - g0 < GMAX ? nc - g0 : GMAX;
@@ -2354,7 +2355,7 @@ int qwen_tts_generate_batch_multi(qwen_tts_ctx_t *ctx,
             ctx->stream_trailing_text = NULL; ctx->stream_trailing_len = 0; ctx->stream_trailing_pos = 0;
             qwen_rms_norm(seed_hidden + (size_t)b * h, ctx->dec_x, ctx->talker_norm, 1, h, eps);
             p_temp[b] = rq->temperature; p_topk[b] = rq->top_k; p_topp[b] = rq->top_p;
-            p_rep[b]  = rq->rep_penalty; p_gw[b] = rq->greedy_warmup; rng[b] = rq->seed;
+            p_rep[b]  = rq->rep_penalty; p_gw[b] = rq->greedy_warmup; rng[b] = qwen_seed_state(rq->seed);
             size_t bytes = (size_t)num_layers * pl * kvd * sizeof(uint16_t);
             tk[b] = (uint16_t *)malloc(bytes); tv[b] = (uint16_t *)malloc(bytes);
             if (!tk[b] || !tv[b]) { ok = 0; break; }
@@ -3528,7 +3529,7 @@ int qwen_tts_serve_continuous(qwen_tts_ctx_t *ctx, int B, qwen_batch_sink_t *sin
         ADMIT_UPLOAD_CUDA((b_)); ADMIT_UPLOAD_METAL((b_));                                 \
         p_temp[(b_)] = (req_).temperature; p_topk[(b_)] = (req_).top_k;                    \
         p_topp[(b_)] = (req_).top_p; p_rep[(b_)] = (req_).rep_penalty;                     \
-        p_gw[(b_)] = (req_).greedy_warmup; rng[(b_)] = (req_).seed;                        \
+        p_gw[(b_)] = (req_).greedy_warmup; rng[(b_)] = qwen_seed_state((req_).seed);       \
         stream_tail[(b_)] = ctx->stream_trailing_text;                                    \
         stream_tail_len[(b_)] = ctx->stream_trailing_len;                                 \
         stream_tail_pos[(b_)] = 0;                                                        \
@@ -3887,7 +3888,7 @@ int qwen_tts_serve_continuous(qwen_tts_ctx_t *ctx, int B, qwen_batch_sink_t *sin
                 if (metal_batch) qwen_metal_talker_batch_upload_slot(g_metal_talker_batch_state, b, bb->kv_k, bb->kv_v, kv_max, pos[b]);
 #endif
                 p_temp[b] = p->req.temperature; p_topk[b] = p->req.top_k; p_topp[b] = p->req.top_p;
-                p_rep[b] = p->req.rep_penalty; p_gw[b] = p->req.greedy_warmup; rng[b] = p->req.seed;
+                p_rep[b] = p->req.rep_penalty; p_gw[b] = p->req.greedy_warmup; rng[b] = qwen_seed_state(p->req.seed);
                 nprev[b] = 0; chframes[b] = 0; sframe[b] = 0; decpos[b] = 0; rq_capped[b] = 0;
                 if (rq_trace) { rq_seed[b] = p->req.seed; rq_tok[b] = p->pl; rq_t0[b] = time_ms(); }
                 if (ttfa_trace) {

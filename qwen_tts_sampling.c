@@ -24,6 +24,16 @@ static float rand_uniform(void) {
     return (float)((g_seed >> 16) & 0x7FFF) / 32768.0f;
 }
 
+/* A request's seed becomes the generator's first state.  The generator is linear, so seeds
+ * used raw give first draws that move in step with them; mixing (MurmurHash3's finalizer)
+ * makes neighbouring seeds independent.  Once per request: qwen_set_seed() also restores a
+ * running state and must not mix. */
+uint32_t qwen_seed_state(uint32_t seed) {
+    seed ^= seed >> 16; seed *= 0x85ebca6bu;
+    seed ^= seed >> 13; seed *= 0xc2b2ae35u;
+    return seed ^ (seed >> 16);
+}
+
 void qwen_set_seed(uint32_t seed) { g_seed = seed; }
 
 uint32_t qwen_get_seed(void) { return g_seed; }

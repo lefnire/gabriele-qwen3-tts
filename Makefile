@@ -1087,6 +1087,12 @@ test-all: test-small test-large test-regression test-errors test-emotion test-em
 	@echo "  All tests passed (0.6B + 1.7B)"
 	@echo "========================================="
 
+# Neighbouring seeds must open differently, and restoring a running state must not mix it.  No model.
+.PHONY: test-seed
+test-seed:
+	@$(CC) $(CFLAGS) -I. tests/seed_test.c qwen_tts_sampling.c -o /tmp/qwen_seed_test -lm
+	@/tmp/qwen_seed_test
+
 test-caps: $(TARGET)
 	@echo "=== Capability report test ==="
 	@mkdir -p $(TEST_DIR)
