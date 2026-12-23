@@ -1341,6 +1341,11 @@ test-server-faults: $(TARGET)
 MINUTES ?= 30
 LEVEL ?= 2
 
+# A request's text must not reach the server log.
+.PHONY: test-serve-log
+test-serve-log: $(TARGET)
+	@sh tests/test_serve_log.sh $(MODEL_SMALL) 8872
+
 test-serve-all: test-serve test-serve-bench test-serve-repro test-serve-openai test-serve-parallel test-serve-concurrent test-serve-batch test-serve-continuous test-serve-stream-batch test-stage-policy
 	@echo "=== All server tests passed ==="
 

@@ -1388,8 +1388,8 @@ static srv_outcome_t handle_tts(qwen_tts_ctx_t *ctx, int fd, const char *body) {
         return SRV_OUT_REJECTED;
     }
 
-    fprintf(stderr, "[HTTP] TTS: \"%s\" (speaker=%d, lang=%d, seed=%u)\n",
-            text, ctx->speaker_id, ctx->language_id, ctx->seed);
+    fprintf(stderr, "[HTTP] TTS: %zu bytes of text (speaker=%d, lang=%d, seed=%u)\n",
+            strlen(text), ctx->speaker_id, ctx->language_id, ctx->seed);
     double t0 = server_time_ms();
 
     ctx->stream = 0;
@@ -1481,8 +1481,8 @@ static int handle_tts_stream(qwen_tts_ctx_t *ctx, int fd, const char *body,
         return 0;
     }
 
-    fprintf(stderr, "[HTTP] TTS stream: \"%s\" (speaker=%d, lang=%d, seed=%u)\n",
-            text, ctx->speaker_id, ctx->language_id, ctx->seed);
+    fprintf(stderr, "[HTTP] TTS stream: %zu bytes of text (speaker=%d, lang=%d, seed=%u)\n",
+            strlen(text), ctx->speaker_id, ctx->language_id, ctx->seed);
     double t0 = server_time_ms();
 
     stream_http_state_t state = { .fd = fd, .total_samples = 0, .volume = volume, .out = NULL,
