@@ -130,9 +130,14 @@ int qwen_tts_sample(float *logits, int vocab_size, float temp, int top_k, float 
     ensure_work_buffers(vocab_size);
 
     if (rep_penalty != 1.0f && n_prev > 0) {
+        /* Once per distinct token, however often it occurred: applied per occurrence the
+         * penalty compounds with the length of the clip. */
+        int *seen = g_topp_idx;   /* scratch until topp_filter refills it */
+        memset(seen, 0, (size_t)vocab_size * sizeof(int));
         for (int i = 0; i < n_prev; i++) {
             int tok = prev_tokens[i];
-            if (tok >= 0 && tok < vocab_size) {
+            if (tok >= 0 && tok < vocab_size && !seen[tok]) {
+                seen[tok] = 1;
                 if (logits[tok] > 0) logits[tok] /= rep_penalty;
                 else logits[tok] *= rep_penalty;
             }

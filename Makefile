@@ -387,6 +387,12 @@ test-json-parser:
 	@$(CC) $(CFLAGS) -I. tests/json_string_parser_test.c qwen_json.c -o /tmp/qwen_json_string_parser_test
 	@/tmp/qwen_json_string_parser_test
 
+# Repetition penalty against values from transformers' RepetitionPenaltyLogitsProcessor.  No model.
+.PHONY: test-rep-penalty
+test-rep-penalty:
+	@$(CC) $(CFLAGS) -I. tests/rep_penalty_test.c qwen_tts_sampling.c -o /tmp/qwen_rep_penalty_test -lm
+	@/tmp/qwen_rep_penalty_test
+
 MODEL_SMALL = qwen3-tts-0.6b
 MODEL_LARGE = qwen3-tts-1.7b
 MODEL_BASE_SMALL = qwen3-tts-0.6b-base
