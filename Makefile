@@ -653,6 +653,11 @@ $(MEMBW_BIN): tests/membw.c
 
 MINI_ARMS ?= --int8 --int4 --quant-mixed-int6=q4n14
 
+# Transcript cloning against the reference PyTorch decoder, on fixed frames.  Any Base model works.
+.PHONY: test-clone-decode
+test-clone-decode: $(TARGET)
+	@python3 tests/clone_decode_parity.py ./$(TARGET) $(MODEL_BASE_SMALL)
+
 tests/decoder_batch_parity.o: tests/decoder_batch_parity.c $(ARCH_STAMP)
 	$(CC) $(CFLAGS) -I. -c -o $@ $<
 

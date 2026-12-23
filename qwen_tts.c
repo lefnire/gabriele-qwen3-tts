@@ -540,6 +540,7 @@ typedef struct {
     double first_chunk_ms;
     int    chunk_frames;
     int    trim_head_left;
+    int    dec_ref;
 } decoder_thread_t;
 
 static void dt_init(decoder_thread_t *dt, qwen_tts_ctx_t *ctx, int max_frames) {
@@ -558,6 +559,7 @@ static void dt_init(decoder_thread_t *dt, qwen_tts_ctx_t *ctx, int max_frames) {
     dt->audio_cb_userdata = NULL;
     dt->cb_aborted = 0;
     dt->trim_head_left = 0;
+    dt->dec_ref = 0;
     dt->audio_cap = max_frames * 1920 + 4096;
     dt->audio_buf = (float *)aligned_malloc(dt->audio_cap * sizeof(float));
     dt->audio_len = 0;
@@ -603,12 +605,42 @@ static void dt_append_audio(decoder_thread_t *dt, const float *samples, int n) {
     dt->audio_len += n;
 }
 
+static int dec_ref_set(qwen_tts_ctx_t *ctx, const int *codes, int n_frames) {
+    size_t bytes = (size_t)n_frames * 16 * sizeof(int);
+    int *copy = (int *)malloc(bytes);
+    if (!copy) return -1;
+    memcpy(copy, codes, bytes);
+    free(ctx->dec_ref_codes);
+    ctx->dec_ref_codes = copy;
+    ctx->dec_ref_frames = n_frames;
+    return 0;
+}
+
+/* The speech decoder is causal, so a clone that continues the reference also needs the
+ * reference frames as decoder history.  Their audio is discarded. */
+static void dec_ref_prime(qwen_tts_ctx_t *ctx) {
+    for (int f = 0; f < ctx->dec_ref_frames; f += DT_CHUNK_FRAMES) {
+        int n = ctx->dec_ref_frames - f < DT_CHUNK_FRAMES ? ctx->dec_ref_frames - f : DT_CHUNK_FRAMES;
+        float *audio = NULL;
+        int n_samples = 0;
+        qwen_speech_decoder_decode_streaming(ctx, ctx->dec_ref_codes + (size_t)f * 16, n,
+                                             &audio, &n_samples);
+        free(audio);
+    }
+}
+
 static void qwen_thread_name(const char *prefix);
 static void *decoder_thread_fn(void *arg) {
     qwen_thread_name("dec-ovlp");
     qwen_region_thread_role("decoder");
     decoder_thread_t *dt = (decoder_thread_t *)arg;
     qwen_tts_ctx_t *ctx = dt->ctx;
+
+    if (dt->dec_ref) {
+        double t0 = time_ms();
+        dec_ref_prime(ctx);
+        dt->decode_ms += time_ms() - t0;
+    }
 
     for (;;) {
         int avail, is_done;
@@ -619,6 +651,8 @@ static void *decoder_thread_fn(void *arg) {
         while (dt->write_pos - dt->read_pos < target && !dt->done)
             pthread_cond_wait(&dt->cond, &dt->mutex);
         avail = dt->write_pos - dt->read_pos;
+        /* Rounding depends on the chunk size, so a decoder that lags must not take more. */
+        if (avail > target) avail = target;
         is_done = dt->done;
         pthread_mutex_unlock(&dt->mutex);
 
@@ -903,7 +937,7 @@ void qwen_tts_unload(qwen_tts_ctx_t *ctx) {
     free(ctx->cached_tts_pad_embed); free(ctx->cached_tts_bos_embed); free(ctx->cached_tts_eos_embed);
     emb_cache_free(ctx);
     free(ctx->logits); free(ctx->codec_codes); free(ctx->prev_tokens); free(ctx->audio_buf);
-    free(ctx->prev_input_embeds); free(ctx->cached_ref_codes);
+    free(ctx->prev_input_embeds); free(ctx->cached_ref_codes); free(ctx->dec_ref_codes);
     free(ctx->stream_trailing_text);
     if (ctx->cached_tokenizer) qwen_tokenizer_free((qwen_tokenizer_t *)ctx->cached_tokenizer);
     free(ctx);
@@ -977,6 +1011,7 @@ qwen_tts_ctx_t *qwen_tts_clone_for_worker(const qwen_tts_ctx_t *base) {
     w->stream_layout_prefill_len = 0;
     w->audio_buf = NULL; w->audio_samples = 0;
     memset(&w->sd_stream, 0, sizeof(w->sd_stream));
+    w->dec_ref_codes = NULL; w->dec_ref_frames = 0;
 
     w->cp_rough_built = 0;
     for (int i = 0; i < c->cp_num_layers; i++) w->cp_layers[i].down_q2_rough = NULL;
@@ -1007,7 +1042,7 @@ void qwen_tts_free_clone(qwen_tts_ctx_t *ctx) {
     free(ctx->emb_tmp1); free(ctx->emb_tmp2);
     emb_cache_free(ctx);
     free(ctx->logits); free(ctx->codec_codes); free(ctx->prev_tokens); free(ctx->audio_buf);
-    free(ctx->prev_input_embeds);
+    free(ctx->prev_input_embeds); free(ctx->dec_ref_codes);
     free(ctx->stream_trailing_text);
     for (int i = 0; i < ctx->config.cp_num_layers; i++) free(ctx->cp_layers[i].down_q2_rough);
     free(ctx->instruct);
@@ -1488,6 +1523,10 @@ int qwen_tts_generate(qwen_tts_ctx_t *ctx, const char *text, float **out_samples
     free(all_tokens);
     free(tmp_embed);
     free(ref_text_tokens);
+
+    /* An emotion reference is a different speaker, so it stays out of the decoder. */
+    int dec_ref = icl_mode && ref_codes && !ctx->emo_ref_path && !ctx->prefill_only
+                  && dec_ref_set(ctx, ref_codes, ref_n_frames) == 0;
     if (ref_codes_owned) free(ref_codes);
 
     free(codec_pad_embed);
@@ -1705,11 +1744,13 @@ int qwen_tts_generate(qwen_tts_ctx_t *ctx, const char *text, float **out_samples
 #endif
     qwen_sd_stream_init(&ctx->sd_stream);
     dt_init(&dt_state, ctx, max_frames);
+    if (dt_no_overlap) dt_state.chunk_frames = max_frames;
     if (ctx->stream && ctx->audio_cb) {
         dt_state.audio_cb = ctx->audio_cb;
         dt_state.audio_cb_userdata = ctx->audio_cb_userdata;
     }
-    if (icl_mode) {
+    dt_state.dec_ref = dec_ref;
+    if (icl_mode && !dec_ref) {
         int trim_frames = 2;
         const char *e = getenv("QWEN_ICL_TRIM_FRAMES");
         if (e) trim_frames = atoi(e);
